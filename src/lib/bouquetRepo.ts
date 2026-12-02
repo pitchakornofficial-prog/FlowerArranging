@@ -1,16 +1,16 @@
-import { nanoid } from 'nanoid';
-import type { BouquetRecord } from '../types/bouquet';
-import { supabase } from './supabase';
+import type {
+  BouquetItem,
+  BouquetRecord,
+  NoteStockId,
+  TieStyleId,
+  WashiPatternId,
+  WrapMaterialId,
+} from '../types/bouquet';
 
-const BUCKET_NAME = 'bouquet-cards';
-const LOCAL_STORAGE_PREFIX = 'chor-kradat:bouquet:';
-const SLUG_REGEX = /^[A-Za-z0-9_-]{8,12}$/;
-const MAX_PNG_BYTES = 2 * 1024 * 1024;
 const MAX_ITEMS = 60;
 const MAX_SENDER_LEN = 60;
 const MAX_RECIPIENT_LEN = 60;
 const MAX_NOTE_LEN = 500;
-const MAX_PREVIEW_URL_LEN = 500;
 
 export type SaveBouquetInput = Omit<
   BouquetRecord,
@@ -18,285 +18,268 @@ export type SaveBouquetInput = Omit<
 >;
 
 export interface SaveBouquetResult {
-  slug: string;
-  previewImageUrl: string | null;
-  persistedTo: 'supabase' | 'local';
-  warning?: string;
+  token: string;
+  shareUrl: string;
 }
 
 export interface FetchBouquetResult {
   bouquet: BouquetRecord | null;
-  source: 'supabase' | 'local' | 'not_found';
   error?: string;
 }
 
-function getLocalStorageKey(slug: string): string {
-  return `${LOCAL_STORAGE_PREFIX}${slug}`;
-}
+type CompactItemTuple = [
+  kind: 'f' | 's' | 'w',
+  assetId: string,
+  colorVariant: string,
+  x: number,
+  y: number,
+  scalePct: number,
+  angle: number,
+  zIndex: number,
+  stemBend: number,
+];
 
-function sanitizeInput(input: SaveBouquetInput): SaveBouquetInput {
-  return {
-    sender_name: (input.sender_name ?? '').trim().slice(0, MAX_SENDER_LEN),
-    recipient_name: (input.recipient_name ?? '').trim().slice(0, MAX_RECIPIENT_LEN),
-    note_message: (input.note_message ?? '').slice(0, MAX_NOTE_LEN),
-    note_style: {
-      stock: input.note_style.stock,
-      fastener: input.note_style.fastener,
-    },
-    wrap_style: {
-      material: input.wrap_style.material,
-      innerMaterial: input.wrap_style.innerMaterial,
-      tie: input.wrap_style.tie,
-    },
-    items: Array.isArray(input.items) ? input.items.slice(0, MAX_ITEMS) : [],
-  };
-}
+type CompactBouquetTuple = [
+  version: 1,
+  senderName: string,
+  recipientName: string,
+  noteMessage: string,
+  noteStyle: [NoteStockId, WashiPatternId],
+  wrapStyle: [WrapMaterialId, WrapMaterialId, TieStyleId],
+  items: CompactItemTuple[],
+];
 
-function saveLocalBouquet(record: BouquetRecord): boolean {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
-    return false;
+function bytesToBase64Url(bytes: Uint8Array): string {
+  const chunkSize = 8192;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
   }
-  try {
-    window.localStorage.setItem(getLocalStorageKey(record.slug), JSON.stringify(record));
-    return true;
-  } catch {
-    return false;
-  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function readLocalBouquet(slug: string): BouquetRecord | null {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+function base64UrlToBytes(b64Url: string): Uint8Array {
+  if (!/^[A-Za-z0-9_-]+$/.test(b64Url)) {
+    throw new Error('รหัสช่อดอกไม้ไม่ถูกต้อง');
+  }
+  let base64 = b64Url.replace(/-/g, '+').replace(/_/g, '/');
+  while (base64.length % 4 !== 0) {
+    base64 += '=';
+  }
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function compressDeflateRaw(bytes: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof CompressionStream === 'undefined' || typeof Response === 'undefined') {
     return null;
   }
   try {
-    const raw = window.localStorage.getItem(getLocalStorageKey(slug));
-    if (!raw) {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const stream = new Response(copy).body?.pipeThrough(
+      new CompressionStream('deflate-raw')
+    );
+    if (!stream) return null;
+    const ab = await new Response(stream).arrayBuffer();
+    return new Uint8Array(ab);
+  } catch {
+    return null;
+  }
+}
+
+async function decompressDeflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined' || typeof Response === 'undefined') {
+    throw new Error('เบราว์เซอร์นี้ไม่รองรับการเปิดรหัสช่อดอกไม้แบบบีบอัด');
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const stream = new Response(copy).body?.pipeThrough(
+    new DecompressionStream('deflate-raw')
+  );
+  if (!stream) {
+    throw new Error('ไม่สามารถถอดรหัสช่อดอกไม้ได้');
+  }
+  const ab = await new Response(stream).arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+function toCompactPayload(input: SaveBouquetInput): CompactBouquetTuple {
+  const safeItems = Array.isArray(input.items) ? input.items.slice(0, MAX_ITEMS) : [];
+  return [
+    1,
+    (input.sender_name ?? '').trim().slice(0, MAX_SENDER_LEN),
+    (input.recipient_name ?? '').trim().slice(0, MAX_RECIPIENT_LEN),
+    (input.note_message ?? '').slice(0, MAX_NOTE_LEN),
+    [input.note_style.stock, input.note_style.fastener],
+    [
+      input.wrap_style.material,
+      input.wrap_style.innerMaterial,
+      input.wrap_style.tie,
+    ],
+    safeItems.map((item) => [
+      item.kind === 'flower' ? 'f' : item.kind === 'sticker' ? 's' : 'w',
+      item.assetId,
+      item.colorVariant,
+      Math.round(item.x),
+      Math.round(item.y),
+      Math.round(item.scale * 100),
+      Math.round(item.angle),
+      Math.round(item.zIndex),
+      Math.round(item.stemBend ?? 0),
+    ]),
+  ];
+}
+
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function fromCompactPayload(raw: unknown): BouquetRecord | null {
+  if (!Array.isArray(raw) || raw.length !== 7 || raw[0] !== 1) {
+    return null;
+  }
+
+  const [
+    ,
+    senderName,
+    recipientName,
+    noteMessage,
+    noteStyleTuple,
+    wrapStyleTuple,
+    rawItems,
+  ] = raw as CompactBouquetTuple;
+
+  if (
+    typeof senderName !== 'string' ||
+    typeof recipientName !== 'string' ||
+    typeof noteMessage !== 'string' ||
+    !Array.isArray(noteStyleTuple) ||
+    noteStyleTuple.length < 2 ||
+    !Array.isArray(wrapStyleTuple) ||
+    wrapStyleTuple.length < 3 ||
+    !Array.isArray(rawItems) ||
+    rawItems.length === 0 ||
+    rawItems.length > MAX_ITEMS
+  ) {
+    return null;
+  }
+
+  const items: BouquetItem[] = [];
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const tuple = rawItems[i];
+    if (!Array.isArray(tuple) || tuple.length < 8) {
       return null;
     }
-    const parsed: unknown = JSON.parse(raw);
+    const [kindCode, assetId, colorVariant, x, y, scalePct, angle, zIndex, stemBend] = tuple;
     if (
-      parsed &&
-      typeof parsed === 'object' &&
-      'slug' in parsed &&
-      typeof parsed.slug === 'string' &&
-      'items' in parsed &&
-      Array.isArray(parsed.items)
+      (kindCode !== 'f' && kindCode !== 's' && kindCode !== 'w') ||
+      typeof assetId !== 'string' ||
+      typeof colorVariant !== 'string' ||
+      !isFiniteNum(x) ||
+      !isFiniteNum(y) ||
+      !isFiniteNum(scalePct) ||
+      !isFiniteNum(angle) ||
+      !isFiniteNum(zIndex)
     ) {
-      return parsed as BouquetRecord;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-async function uploadPostcardPng(
-  slug: string,
-  pngBlob: Blob
-): Promise<{ url: string | null; warning?: string }> {
-  if (!supabase || pngBlob.size === 0) {
-    return { url: null };
-  }
-  if (pngBlob.size > MAX_PNG_BYTES) {
-    return {
-      url: null,
-      warning: 'ขนาดภาพการ์ดเกิน 2 MB จึงไม่ได้อัปโหลดภาพตัวอย่าง',
-    };
-  }
-
-  const filePath = `${slug}.png`;
-  try {
-    const { error: uploadError } = await supabase.storage
-      .from(BUCKET_NAME)
-      .upload(filePath, pngBlob, {
-        contentType: 'image/png',
-        upsert: false,
-      });
-
-    if (uploadError) {
-      return {
-        url: null,
-        warning: `อัปโหลดภาพการ์ดไม่สำเร็จ: ${uploadError.message}`,
-      };
+      return null;
     }
 
-    const { data } = supabase.storage.from(BUCKET_NAME).getPublicUrl(filePath);
-    const publicUrl =
-      data?.publicUrl && data.publicUrl.length <= MAX_PREVIEW_URL_LEN
-        ? data.publicUrl
-        : null;
-
-    return { url: publicUrl };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'ไม่ทราบสาเหตุ';
-    return {
-      url: null,
-      warning: `อัปโหลดภาพการ์ดไม่สำเร็จ: ${message}`,
-    };
+    items.push({
+      id: `gift-item-${i}`,
+      kind: kindCode === 'f' ? 'flower' : kindCode === 's' ? 'sticker' : 'washi',
+      assetId,
+      colorVariant,
+      x,
+      y,
+      scale: Math.max(0.4, Math.min(2.2, scalePct / 100)),
+      angle,
+      zIndex,
+      stemBend: isFiniteNum(stemBend) ? stemBend : 0,
+      isManual: true,
+    });
   }
+
+  return {
+    slug: 'gift',
+    sender_name: senderName.slice(0, MAX_SENDER_LEN),
+    recipient_name: recipientName.slice(0, MAX_RECIPIENT_LEN),
+    note_message: noteMessage.slice(0, MAX_NOTE_LEN),
+    note_style: {
+      stock: noteStyleTuple[0],
+      fastener: noteStyleTuple[1],
+    },
+    wrap_style: {
+      material: wrapStyleTuple[0],
+      innerMaterial: wrapStyleTuple[1],
+      tie: wrapStyleTuple[2],
+    },
+    items,
+    preview_image_url: null,
+    open_count: 0,
+  };
 }
 
 export async function saveBouquet(
-  input: SaveBouquetInput,
-  pngBlob?: Blob | null
+  input: SaveBouquetInput
 ): Promise<SaveBouquetResult> {
-  const sanitized = sanitizeInput(input);
-  const nowIso = new Date().toISOString();
-
-  if (sanitized.items.length === 0) {
-    const slug = nanoid(10);
-    saveLocalBouquet({
-      slug,
-      ...sanitized,
-      preview_image_url: null,
-      open_count: 0,
-      created_at: nowIso,
-    });
-    return {
-      slug,
-      previewImageUrl: null,
-      persistedTo: 'local',
-      warning: 'ต้องมีดอกไม้หรือของตกแต่งอย่างน้อย 1 ชิ้นก่อนบันทึกลงคลาวด์',
-    };
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    throw new Error('กรุณาเพิ่มดอกไม้หรือของตกแต่งอย่างน้อย 1 ชิ้นก่อนสร้างลิงก์');
   }
 
-  if (!supabase) {
-    const slug = nanoid(10);
-    saveLocalBouquet({
-      slug,
-      ...sanitized,
-      preview_image_url: null,
-      open_count: 0,
-      created_at: nowIso,
-    });
-    return {
-      slug,
-      previewImageUrl: null,
-      persistedTo: 'local',
-      warning: 'ยังไม่ได้ตั้งค่า Supabase จึงบันทึกช่อดอกไม้ไว้ในเบราว์เซอร์นี้ชั่วคราว',
-    };
-  }
+  const payload = toCompactPayload(input);
+  const json = JSON.stringify(payload);
+  const utf8Bytes = new TextEncoder().encode(json);
+  const compressed = await compressDeflateRaw(utf8Bytes);
 
-  let lastErrorMessage = 'ไม่สามารถบันทึกช่อดอกไม้ลงฐานข้อมูลได้';
-  let fallbackSlug = nanoid(10);
+  const token =
+    compressed && compressed.length < utf8Bytes.length
+      ? `z.${bytesToBase64Url(compressed)}`
+      : `u.${bytesToBase64Url(utf8Bytes)}`;
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const slug = attempt === 0 ? fallbackSlug : nanoid(10);
-    fallbackSlug = slug;
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : '';
+  const shareUrl = `${origin}/?g=${token}`;
 
-    let previewImageUrl: string | null = null;
-    let uploadWarning: string | undefined;
-
-    if (pngBlob) {
-      const uploadResult = await uploadPostcardPng(slug, pngBlob);
-      previewImageUrl = uploadResult.url;
-      uploadWarning = uploadResult.warning;
-    }
-
-    try {
-      const { error: insertError } = await supabase.from('bouquets').insert({
-        slug,
-        sender_name: sanitized.sender_name,
-        recipient_name: sanitized.recipient_name,
-        note_message: sanitized.note_message,
-        note_style: sanitized.note_style,
-        wrap_style: sanitized.wrap_style,
-        items: sanitized.items,
-        preview_image_url: previewImageUrl,
-        open_count: 0,
-      });
-
-      if (!insertError) {
-        saveLocalBouquet({
-          slug,
-          ...sanitized,
-          preview_image_url: previewImageUrl,
-          open_count: 0,
-          created_at: nowIso,
-        });
-        return {
-          slug,
-          previewImageUrl,
-          persistedTo: 'supabase',
-          ...(uploadWarning ? { warning: uploadWarning } : {}),
-        };
-      }
-
-      lastErrorMessage = insertError.message;
-
-      if (insertError.code === '23505' && attempt === 0) {
-        continue;
-      }
-      break;
-    } catch (err) {
-      lastErrorMessage = err instanceof Error ? err.message : lastErrorMessage;
-      break;
-    }
-  }
-
-  saveLocalBouquet({
-    slug: fallbackSlug,
-    ...sanitized,
-    preview_image_url: null,
-    open_count: 0,
-    created_at: nowIso,
-  });
-
-  return {
-    slug: fallbackSlug,
-    previewImageUrl: null,
-    persistedTo: 'local',
-    warning: `บันทึกบนคลาวด์ไม่สำเร็จ (${lastErrorMessage}) จึงบันทึกสำรองไว้ในเครื่องนี้แทน`,
-  };
+  return { token, shareUrl };
 }
 
-export async function fetchBouquetBySlug(slug: string): Promise<FetchBouquetResult> {
-  const cleanSlug = slug.trim();
-  if (!SLUG_REGEX.test(cleanSlug)) {
-    return { bouquet: null, source: 'not_found' };
+export async function fetchBouquetByToken(
+  token: string
+): Promise<FetchBouquetResult> {
+  const clean = token.trim();
+  if (!clean || clean.length > 24000) {
+    return { bouquet: null, error: 'รหัสลิงก์ไม่สมบูรณ์' };
   }
 
-  let supabaseErrorMessage: string | undefined;
-
-  if (supabase) {
-    try {
-      const { data, error } = await supabase.rpc('get_bouquet_by_slug', {
-        p_slug: cleanSlug,
-      });
-
-      if (!error) {
-        const row = Array.isArray(data) ? data[0] : data;
-        if (row && typeof row === 'object' && 'slug' in row) {
-          return {
-            bouquet: row as BouquetRecord,
-            source: 'supabase',
-          };
-        }
-      } else {
-        supabaseErrorMessage = error.message;
-      }
-    } catch (err) {
-      supabaseErrorMessage =
-        err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ Supabase ได้';
+  try {
+    let jsonBytes: Uint8Array;
+    if (clean.startsWith('z.')) {
+      const compressedBytes = base64UrlToBytes(clean.slice(2));
+      jsonBytes = await decompressDeflateRaw(compressedBytes);
+    } else if (clean.startsWith('u.')) {
+      jsonBytes = base64UrlToBytes(clean.slice(2));
+    } else {
+      return { bouquet: null, error: 'รูปแบบลิงก์ช่อดอกไม้ไม่ถูกต้อง' };
     }
-  }
 
-  const localBouquet = readLocalBouquet(cleanSlug);
-  if (localBouquet) {
-    const updatedLocal: BouquetRecord = {
-      ...localBouquet,
-      open_count: (localBouquet.open_count ?? 0) + 1,
-    };
-    saveLocalBouquet(updatedLocal);
-    return {
-      bouquet: updatedLocal,
-      source: 'local',
-    };
-  }
+    const jsonText = new TextDecoder().decode(jsonBytes);
+    const parsed: unknown = JSON.parse(jsonText);
+    const bouquet = fromCompactPayload(parsed);
 
-  return {
-    bouquet: null,
-    source: 'not_found',
-    ...(supabaseErrorMessage ? { error: supabaseErrorMessage } : {}),
-  };
+    if (!bouquet) {
+      return { bouquet: null, error: 'ข้อมูลช่อดอกไม้ในลิงก์เสียหายหรือไม่ครบถ้วน' };
+    }
+
+    return { bouquet };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'ไม่สามารถอ่านข้อมูลช่อดอกไม้จากลิงก์นี้ได้';
+    return { bouquet: null, error: message };
+  }
 }

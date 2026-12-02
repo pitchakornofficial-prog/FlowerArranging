@@ -92,10 +92,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   if (!open) return null;
 
-  const shareUrl =
-    saveResult && typeof window !== 'undefined'
-      ? `${window.location.origin}/b/${saveResult.slug}`
-      : '';
+  const shareUrl = saveResult?.shareUrl ?? '';
 
   const canWebShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function';
@@ -114,7 +111,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
         setPngBlob(blobToSave);
       }
       const filename = saveResult
-        ? `chor-kradat-${saveResult.slug}.png`
+        ? 'chor-kradat-gift.png'
         : 'chor-kradat-postcard.png';
       downloadBlobAsPng(blobToSave, filename);
     } catch (err) {
@@ -133,32 +130,17 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     setSaveError(null);
 
     try {
-      let uploadBlob = pngBlob;
-      if (!uploadBlob) {
-        const canvas = await renderPostcardCanvas({
-          items,
-          wrapStyle,
-          note,
-          stageSvgElement,
-        });
-        uploadBlob = await canvasToPngBlob(canvas);
-        setPngBlob(uploadBlob);
-      }
-
-      const result = await saveBouquet(
-        {
-          sender_name: note.senderName,
-          recipient_name: note.recipientName,
-          note_message: note.message,
-          note_style: {
-            stock: note.stock,
-            fastener: note.fastener,
-          },
-          wrap_style: wrapStyle,
-          items,
+      const result = await saveBouquet({
+        sender_name: note.senderName,
+        recipient_name: note.recipientName,
+        note_message: note.message,
+        note_style: {
+          stock: note.stock,
+          fastener: note.fastener,
         },
-        uploadBlob
-      );
+        wrap_style: wrapStyle,
+        items,
+      });
       setSaveResult(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการสร้างลิงก์';
@@ -207,9 +189,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const handleOpenPreview = () => {
     if (!saveResult) return;
     if (onOpenRecipientPreview) {
-      onOpenRecipientPreview(saveResult.slug);
+      onOpenRecipientPreview(saveResult.token);
     } else {
-      window.open(`/b/${saveResult.slug}`, '_blank', 'noopener,noreferrer');
+      window.open(saveResult.shareUrl, '_blank', 'noopener,noreferrer');
     }
   };
 
@@ -384,12 +366,6 @@ export const ShareModal: React.FC<ShareModalProps> = ({
                     <span>เปิดดูมุมมองเพื่อน</span>
                   </button>
                 </div>
-
-                {saveResult.warning && (
-                  <p className="text-[11px] leading-relaxed text-[#8A6D3B] bg-[#FBF4E4] border border-[#EADBB8] rounded-lg px-2.5 py-1.5">
-                    {saveResult.warning}
-                  </p>
-                )}
               </div>
             )}
 

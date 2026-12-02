@@ -1,21 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
-  Eye,
   Flower2,
   Loader2,
   MailOpen,
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import { fetchBouquetBySlug } from '../lib/bouquetRepo';
+import { fetchBouquetByToken } from '../lib/bouquetRepo';
 import type { BouquetRecord, NoteCardData, WrapStyle } from '../types/bouquet';
 import { downloadBlobAsPng, exportPostcardBlob } from '../utils/exportPostcard';
 import { BouquetStage } from './BouquetStage';
 import { TactileNoteCard } from './NoteCardModal';
 
 export interface RecipientUnwrapViewProps {
-  slug: string;
+  token: string;
   onCreateOwn: () => void;
 }
 
@@ -30,7 +29,7 @@ const DEFAULT_WRAP_STYLE: WrapStyle = {
 const noop = () => {};
 
 export const RecipientUnwrapView: React.FC<RecipientUnwrapViewProps> = ({
-  slug,
+  token,
   onCreateOwn,
 }) => {
   const [bouquet, setBouquet] = useState<BouquetRecord | null>(null);
@@ -49,7 +48,7 @@ export const RecipientUnwrapView: React.FC<RecipientUnwrapViewProps> = ({
     setNotFoundError(null);
     setEnvelopeStage('sealed');
 
-    fetchBouquetBySlug(slug)
+    fetchBouquetByToken(token)
       .then((res) => {
         if (!active) return;
         if (res.bouquet) {
@@ -75,7 +74,7 @@ export const RecipientUnwrapView: React.FC<RecipientUnwrapViewProps> = ({
         openTimerRef.current = null;
       }
     };
-  }, [slug]);
+  }, [token]);
 
   const noteData: NoteCardData = useMemo(() => {
     if (!bouquet) {
@@ -132,7 +131,7 @@ export const RecipientUnwrapView: React.FC<RecipientUnwrapViewProps> = ({
         note: noteData,
         stageSvgElement: stageSvgRef.current,
       });
-      downloadBlobAsPng(blob, `chor-kradat-${bouquet.slug}.png`);
+      downloadBlobAsPng(blob, 'chor-kradat-gift.png');
     } catch (err) {
       setDownloadError(
         err instanceof Error ? err.message : 'ไม่สามารถบันทึกรูปภาพได้'
@@ -171,7 +170,7 @@ export const RecipientUnwrapView: React.FC<RecipientUnwrapViewProps> = ({
             ไม่พบช่อดอกไม้นี้
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-[#84796E]">
-            ลิงก์นี้อาจไม่สมบูรณ์ หรือเป็นช่อที่ถูกบันทึกไว้เฉพาะในเบราว์เซอร์ของผู้ส่ง
+            ลิงก์นี้อาจถูกคัดลอกมาไม่ครบถ้วน กรุณาขอให้เพื่อนส่งลิงก์ใหม่อีกครั้ง
           </p>
           {notFoundError && (
             <p className="mt-2 text-xs text-[#A5988B]">{notFoundError}</p>
@@ -216,8 +215,8 @@ export const RecipientUnwrapView: React.FC<RecipientUnwrapViewProps> = ({
           </div>
 
           <div className="inline-flex items-center gap-1.5 rounded-full border border-[#DDD4C6] bg-[#FFFDF9] px-3 py-1.5 text-xs text-[#786D62]">
-            <Eye className="h-3.5 w-3.5 text-[#8C6239]" />
-            <span>เปิดอ่านแล้ว {bouquet.open_count} ครั้ง</span>
+            <Sparkles className="h-3.5 w-3.5 text-[#8C6239]" />
+            <span>ช่อดอกไม้ทำมือ • ส่งถึงมือคุณ</span>
           </div>
         </header>
 

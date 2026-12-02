@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { nanoid } from 'nanoid';
-import { Cloud, Flower2, Share2, StickyNote } from 'lucide-react';
+import { Flower2, Share2, Sparkles, StickyNote } from 'lucide-react';
 import { BOUQUET_PRESETS } from './art/catalog';
-import { isSupabaseConfigured } from './lib/supabase';
 import type {
   BouquetItem,
   FlowerSpeciesId,
@@ -37,15 +36,18 @@ const DEFAULT_NOTE: NoteCardData = {
   fastener: 'gingham_rose',
 };
 
-function parseSlugFromLocation(): string | null {
+function parseGiftTokenFromLocation(): string | null {
   if (typeof window === 'undefined') return null;
-  const pathMatch = window.location.pathname.match(/^\/b\/([A-Za-z0-9_-]{8,12})\/?$/);
-  if (pathMatch?.[1]) {
-    return pathMatch[1];
+  const queryToken = new URLSearchParams(window.location.search).get('g')?.trim();
+  if (queryToken) {
+    return queryToken;
   }
-  const querySlug = new URLSearchParams(window.location.search).get('b')?.trim();
-  if (querySlug && /^[A-Za-z0-9_-]{8,12}$/.test(querySlug)) {
-    return querySlug;
+  const hash = window.location.hash.replace(/^#/, '');
+  if (hash) {
+    const hashToken = new URLSearchParams(hash).get('g')?.trim();
+    if (hashToken) {
+      return hashToken;
+    }
   }
   return null;
 }
@@ -55,8 +57,8 @@ function cloneItems(items: BouquetItem[]): BouquetItem[] {
 }
 
 export default function App() {
-  const [recipientSlug, setRecipientSlug] = useState<string | null>(() =>
-    parseSlugFromLocation()
+  const [recipientToken, setRecipientToken] = useState<string | null>(() =>
+    parseGiftTokenFromLocation()
   );
 
   const [items, setItems] = useState<BouquetItem[]>(() =>
@@ -81,7 +83,7 @@ export default function App() {
 
   useEffect(() => {
     const handlePopState = () => {
-      setRecipientSlug(parseSlugFromLocation());
+      setRecipientToken(parseGiftTokenFromLocation());
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -260,13 +262,13 @@ export default function App() {
     setActivePresetId(null);
   }, [items.length, pushHistory]);
 
-  const openRecipientRoute = useCallback((slug: string) => {
+  const openRecipientRoute = useCallback((token: string) => {
     setShareModalOpen(false);
     setNoteModalOpen(false);
     if (typeof window !== 'undefined') {
-      window.history.pushState({}, '', `/b/${slug}`);
+      window.history.pushState({}, '', `/?g=${token}`);
     }
-    setRecipientSlug(slug);
+    setRecipientToken(token);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -274,13 +276,13 @@ export default function App() {
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', '/');
     }
-    setRecipientSlug(null);
+    setRecipientToken(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  if (recipientSlug) {
+  if (recipientToken) {
     return (
-      <RecipientUnwrapView slug={recipientSlug} onCreateOwn={returnToStudio} />
+      <RecipientUnwrapView token={recipientToken} onCreateOwn={returnToStudio} />
     );
   }
 
@@ -420,10 +422,8 @@ export default function App() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
           <span>Chor Kradat (ช่อกระดาษ) • สตูดิโอจัดช่อดอกไม้กระดาษเล่นกับเพื่อน</span>
           <span className="inline-flex items-center gap-1.5">
-            <Cloud className="h-3.5 w-3.5 text-[#6B8E6E]" />
-            {isSupabaseConfigured
-              ? 'เชื่อมต่อ Supabase พร้อมสร้างลิงก์แชร์แล้ว'
-              : 'โหมดบันทึกในเครื่อง (ยังไม่ได้ตั้งค่า Supabase)'}
+            <Sparkles className="h-3.5 w-3.5 text-[#8C6239]" />
+            <span>แชร์ลิงก์ฟรีไร้ฐานข้อมูล • เปิดอ่านได้ตลอดชีพ</span>
           </span>
         </div>
       </footer>
